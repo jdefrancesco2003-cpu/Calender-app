@@ -15,7 +15,7 @@ const PORT = process.env.PORT || 3000;
 
 app.use(cors());
 app.set('trust proxy', 1); // Railway / reverse proxy: use X-Forwarded-For for real client IP
-app.use(express.json());
+app.use(express.json({ limit: '12mb' })); // room for base64 schedule images / PDFs
 app.use(express.static('public', {
   setHeaders(res, filePath) {
     if (filePath.endsWith('index.html')) {
@@ -587,6 +587,100 @@ Return ONLY this JSON:
   return parsed;
 }
 
+// ── Schedule parser (vision) — reads a photo or PDF of a schedule ──
+// Returns a list of recurring/standalone entries. Does NOT assign term
+// dates: the client collects the term start/end and expands the weekly
+// recurrence locally.
+const DOW_SET = new Set(['monday','tuesday','wednesday','thursday','friday','saturday','sunday']);
+
+async function parseSchedule(base64Data, mediaType, currentESTDate) {
+  if (!base64Data) throw new Error('No file data provided');
+  const today = currentESTDate || getESTDateString();
+  const isPdf = mediaType === 'application/pdf';
+  const modelName = 'claude-haiku-4-5-20251001';
+
+  const prompt = `You are a schedule parser. You are given an image or PDF of a schedule — most often a student's class/course schedule, but it could also be a work shift schedule or any recurring weekly timetable.
+
+Today's date: ${today}
+
+Extract every distinct recurring entry (class, course, shift, or activity). Return ONLY valid JSON — no markdown, no commentary.
+
+For each entry extract:
+1. title: the class/course/activity name. Keep it clean and human-readable (e.g. "Biology 101", "Intro to Anthropology", "Morning Shift"). Do not include the room or time in the title.
+2. daysOfWeek: an array of the weekdays it meets, each lowercase full name from ["monday","tuesday","wednesday","thursday","friday","saturday","sunday"]. Expand abbreviations: M=monday, T/Tu=tuesday, W=wednesday, Th/R=thursday, F=friday, Sa/S=saturday, Su=sunday. "MWF" → ["monday","wednesday","friday"]. "TR" or "TuTh" → ["tuesday","thursday"]. If no weekday is given, use [].
+3. startTime: start time in HH:mm 24-hour format, or null.
+4. endTime: end time in HH:mm 24-hour format, or null.
+5. location: room/building/location text, or null.
+6. category: one of "class", "work", "social", "health", "personal", "other". Use "class" for anything academic (lectures, labs, seminars, courses, subjects like math/biology/english/history/anatomy). Use "work" for shifts/jobs. Default to "class" if the schedule is clearly academic.
+
+Rules:
+- Merge rows that are the same course meeting on multiple days into ONE entry with multiple daysOfWeek (e.g. a lecture listed on Mon and Wed at the same time → one entry, daysOfWeek:["monday","wednesday"]).
+- If the same course has different times on different days, create separate entries.
+- Ignore header rows, labels, legends, and empty slots.
+- If you cannot read the schedule at all, return {"events": []}.
+
+Return ONLY this JSON shape:
+{
+  "scheduleType": "class" | "work" | "other",
+  "events": [
+    { "title": "string", "daysOfWeek": ["monday"], "startTime": "HH:mm" | null, "endTime": "HH:mm" | null, "location": "string" | null, "category": "class" }
+  ]
+}`;
+
+  const fileBlock = isPdf
+    ? { type: 'document', source: { type: 'base64', media_type: 'application/pdf', data: base64Data } }
+    : { type: 'image', source: { type: 'base64', media_type: mediaType || 'image/jpeg', data: base64Data } };
+
+  console.log(`🖼  Parsing schedule (${isPdf ? 'PDF' : mediaType || 'image'}, ${Math.round(base64Data.length / 1365)}KB) …`);
+
+  const response = await client.messages.create({
+    model: modelName,
+    max_tokens: 2000,
+    messages: [{ role: 'user', content: [fileBlock, { type: 'text', text: prompt }] }]
+  });
+
+  const content = response.content[0].text.trim();
+  let parsed;
+  try {
+    parsed = JSON.parse(content);
+  } catch (e) {
+    const jsonMatch = content.match(/\{[\s\S]*\}/);
+    if (jsonMatch) parsed = JSON.parse(jsonMatch[0]);
+    else throw new Error('Could not read a schedule from that file');
+  }
+
+  const rawEvents = Array.isArray(parsed.events) ? parsed.events : [];
+  const events = [];
+  for (const e of rawEvents) {
+    if (!e || typeof e.title !== 'string' || !e.title.trim()) continue;
+    const days = Array.isArray(e.daysOfWeek)
+      ? [...new Set(e.daysOfWeek.map(d => String(d).toLowerCase().trim()).filter(d => DOW_SET.has(d)))]
+      : [];
+    let startTime = TIME_RE.test(e.startTime || '') ? e.startTime : null;
+    let endTime = TIME_RE.test(e.endTime || '') ? e.endTime : null;
+    if (startTime && !endTime) {
+      const [h, m] = startTime.split(':').map(Number);
+      let eh = h + 1, em = m;
+      if (eh >= 24) { eh = 23; em = 59; }
+      endTime = `${String(eh).padStart(2, '0')}:${String(em).padStart(2, '0')}`;
+    }
+    let category = e.category;
+    if (!['work','health','social','personal','other','class'].includes(category)) category = 'class';
+    events.push({
+      title: toTitleCase(String(e.title).trim()).slice(0, 120),
+      daysOfWeek: days,
+      startTime,
+      endTime,
+      location: (typeof e.location === 'string' && e.location.trim()) ? e.location.trim().slice(0, 120) : null,
+      category
+    });
+  }
+
+  const scheduleType = ['class','work','other'].includes(parsed.scheduleType) ? parsed.scheduleType : 'class';
+  console.log(`✓ Schedule parsed: ${events.length} entr${events.length === 1 ? 'y' : 'ies'}`);
+  return { scheduleType, events };
+}
+
 // ── Auth routes ──
 app.post('/api/auth/register', async (req, res) => {
   const ip = req.ip || 'unknown';
@@ -898,6 +992,52 @@ app.post('/api/events/parse', requireAuth, async (req, res) => {
     refundParseQuota(quotaKey); // the call failed — don't charge the credit
     console.error('✗ Parse error:', err.message);
     res.status(400).json({ error: err.message || 'Failed to parse event' });
+  }
+});
+
+// ── Schedule import (vision) — parse a photo/PDF of a schedule ──
+app.post('/api/events/parse-schedule', requireAuth, async (req, res) => {
+  const ip = req.ip || 'unknown';
+  if (!checkParseRateLimit(ip)) {
+    return res.status(429).json({ error: 'Too many requests. Please wait a moment.' });
+  }
+
+  const { image, mediaType, currentESTDate } = req.body || {};
+  if (!image) return res.status(400).json({ error: 'No file was provided' });
+
+  // Strip a data: URL prefix if the client sent one
+  const base64Data = String(image).replace(/^data:[^;]+;base64,/, '');
+  const approxBytes = Math.floor(base64Data.length * 0.75);
+  if (approxBytes > 10 * 1024 * 1024) {
+    return res.status(413).json({ error: 'That file is too large — please use one under 10 MB.' });
+  }
+
+  const allowed = ['image/jpeg','image/png','image/webp','image/gif','application/pdf'];
+  const mt = allowed.includes(mediaType) ? mediaType : 'image/jpeg';
+
+  // Vision parsing costs more than text — charge the per-user AI quota
+  const userId = req.user?.userId;
+  const isGuest = !userId || userId === 'dev-user';
+  const quotaKey = isGuest ? `ip:${ip}` : `user:${userId}`;
+  if (!checkParseQuota(quotaKey, isGuest)) {
+    return res.status(429).json({
+      error: isGuest
+        ? 'Daily AI limit reached (5/day for guests). Sign in for 30/day.'
+        : 'Daily AI limit reached (30/day). Resets at midnight.'
+    });
+  }
+
+  try {
+    const result = await parseSchedule(base64Data, mt, currentESTDate);
+    if (!result.events.length) {
+      refundParseQuota(quotaKey); // nothing found — don't charge the credit
+      return res.status(422).json({ error: "Couldn't find any classes or events in that file. Try a clearer photo." });
+    }
+    res.json(result);
+  } catch (err) {
+    refundParseQuota(quotaKey);
+    console.error('✗ Schedule parse error:', err.message);
+    res.status(400).json({ error: err.message || 'Failed to read that schedule' });
   }
 });
 
