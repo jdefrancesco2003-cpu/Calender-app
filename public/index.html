@@ -282,6 +282,21 @@
     #overlap-modal-overlay, #duplicate-overlay { z-index: 1100; }
     .modal-overlay.active { display: flex; animation: fadeIn 0.18s ease both; }
     .modal-overlay.active .modal { animation: slideUp 0.25s cubic-bezier(0.32, 0.72, 0, 1) both; }
+    /* Schedule import review */
+    .sched-field-label { display:block; font-size:11px; font-weight:700; color:var(--text-secondary); text-transform:uppercase; letter-spacing:0.5px; margin:0 0 5px 2px; }
+    .sched-item { display:flex; align-items:flex-start; gap:11px; padding:11px 12px; border:1.5px solid var(--border-color); border-radius:12px; margin-bottom:8px; background:var(--bg-light); transition:border-color 0.15s, opacity 0.15s; }
+    .sched-item.off { opacity:0.42; }
+    .sched-item.off .sched-item-swatch { opacity:0.5; }
+    .sched-check { flex-shrink:0; width:22px; height:22px; min-height:0; margin-top:1px; padding:0; border:none; border-radius:0; background:none; -webkit-appearance:checkbox; appearance:auto; accent-color:var(--primary); cursor:pointer; }
+    .sched-item-body { flex:1; min-width:0; }
+    .sched-item-title { font-size:15px; font-weight:600; color:var(--text-primary); line-height:1.3; word-break:break-word; display:flex; align-items:center; gap:7px; }
+    .sched-item-swatch { width:9px; height:9px; border-radius:50%; flex-shrink:0; }
+    .sched-item-meta { font-size:12.5px; color:var(--text-secondary); margin-top:3px; line-height:1.4; }
+    .sched-item-days { display:flex; gap:4px; margin-top:7px; flex-wrap:wrap; }
+    .sched-day-pill { font-size:11px; font-weight:700; padding:3px 8px; border-radius:7px; background:rgba(74,157,111,0.16); color:var(--primary); letter-spacing:0.3px; }
+    .sched-day-pill.none { background:rgba(255,149,0,0.16); color:var(--warning); }
+    .sched-spinner { width:38px; height:38px; border:3px solid var(--border-color); border-top-color:var(--primary); border-radius:50%; margin:0 auto; animation:schedSpin 0.8s linear infinite; }
+    @keyframes schedSpin { to { transform:rotate(360deg); } }
     @keyframes slideUp {
       from { transform: translateY(100%); opacity: 0; }
       to   { transform: translateY(0);    opacity: 1; }
@@ -864,6 +879,11 @@
             <button class="btn-secondary" onclick="document.getElementById('ical-import-input').click(); triggerHaptic(20)">Import .ics</button>
           </label>
         </div>
+        <input type="file" id="schedule-import-input" accept="image/*,application/pdf" style="display:none;" onchange="handleScheduleFile(event)">
+        <button class="btn-secondary" style="width:100%;margin-top:8px;display:flex;align-items:center;justify-content:center;gap:7px;" onclick="document.getElementById('schedule-import-input').click(); triggerHaptic(20)">
+          <span style="font-size:15px;">📷</span> Import Schedule
+        </button>
+        <p style="font-size:11px;color:var(--text-secondary);margin:7px 2px 0;line-height:1.4;">Snap a photo or upload a PDF of your class schedule — we'll read it and drop every class onto your calendar for the whole term.</p>
       </div>
 
       <div style="height:1px;background:var(--border-color);margin:16px 0;" id="account-settings-divider"></div>
@@ -882,6 +902,44 @@
       </div>
       <div style="font-size:11px;color:var(--text-secondary);opacity:0.65;margin-top:6px;line-height:1.4;">Pulls the newest version if the app looks out of date or stuck.</div>
       <button class="btn-secondary" style="width:100%;margin-top:12px;" onclick="closeSettings(); triggerHaptic(20)">Done</button>
+    </div>
+  </div>
+
+  <!-- ── SCHEDULE IMPORT REVIEW MODAL ── -->
+  <div class="modal-overlay" id="schedule-overlay">
+    <div class="modal" style="max-height:92vh;overflow-y:auto;padding-bottom:16px;">
+      <div class="modal-handle"></div>
+      <h3 style="margin-bottom:4px;">Review Schedule</h3>
+      <p id="schedule-sub" style="font-size:13px;color:var(--text-secondary);margin:0 0 14px;line-height:1.45;">We found these classes. Set your term dates, uncheck anything you don't want, then add them all.</p>
+
+      <div style="display:flex;gap:10px;margin-bottom:14px;">
+        <div style="flex:1;">
+          <label class="sched-field-label">Term starts</label>
+          <input type="date" id="term-start-input" class="form-select" style="width:100%;box-sizing:border-box;padding:10px 12px;">
+        </div>
+        <div style="flex:1;">
+          <label class="sched-field-label">Term ends</label>
+          <input type="date" id="term-end-input" class="form-select" style="width:100%;box-sizing:border-box;padding:10px 12px;">
+        </div>
+      </div>
+
+      <div id="schedule-list"></div>
+
+      <div id="schedule-err" style="display:none;font-size:13px;color:#ff6b6b;margin-top:10px;"></div>
+
+      <div style="display:flex;gap:8px;margin-top:16px;">
+        <button class="btn-secondary" style="flex:1;" onclick="closeScheduleModal(); triggerHaptic(20)">Cancel</button>
+        <button class="btn-primary" id="schedule-confirm-btn" style="flex:2;" onclick="confirmScheduleImport(); triggerHaptic([50,30,50])">Add to Calendar</button>
+      </div>
+    </div>
+  </div>
+
+  <!-- ── SCHEDULE IMPORT LOADING ── -->
+  <div class="modal-overlay" id="schedule-loading-overlay">
+    <div class="modal" style="text-align:center;padding:32px 24px;max-width:320px;">
+      <div class="sched-spinner"></div>
+      <p style="font-size:15px;font-weight:600;color:var(--text-primary);margin:16px 0 4px;">Reading your schedule…</p>
+      <p style="font-size:13px;color:var(--text-secondary);margin:0;">This takes a few seconds.</p>
     </div>
   </div>
 
@@ -4088,6 +4146,181 @@
       showStatus(`✓ Imported ${imported} event${imported!==1?'s':''}`, 'success');
     }
 
+    // ── Schedule import (photo / PDF → recurring class events) ──
+    let scheduleParsed = null;
+
+    function fileToBase64(file) {
+      return new Promise((resolve, reject) => {
+        const reader = new FileReader();
+        reader.onload = () => resolve(String(reader.result).split(',')[1]);
+        reader.onerror = () => reject(new Error('read failed'));
+        reader.readAsDataURL(file);
+      });
+    }
+
+    // Downscale + flatten to JPEG so uploads stay small and parse faster
+    function downscaleImage(file) {
+      return new Promise((resolve, reject) => {
+        const img = new Image();
+        const url = URL.createObjectURL(file);
+        img.onload = () => {
+          URL.revokeObjectURL(url);
+          const maxDim = 1600;
+          let w = img.naturalWidth, h = img.naturalHeight;
+          if (!w || !h) { reject(new Error('bad image')); return; }
+          if (w > maxDim || h > maxDim) {
+            const s = maxDim / Math.max(w, h);
+            w = Math.round(w * s); h = Math.round(h * s);
+          }
+          const canvas = document.createElement('canvas');
+          canvas.width = w; canvas.height = h;
+          const ctx = canvas.getContext('2d');
+          ctx.fillStyle = '#fff'; ctx.fillRect(0, 0, w, h);
+          ctx.drawImage(img, 0, 0, w, h);
+          try {
+            const dataUrl = canvas.toDataURL('image/jpeg', 0.82);
+            resolve({ base64: dataUrl.split(',')[1], mediaType: 'image/jpeg' });
+          } catch (e) { reject(e); }
+        };
+        img.onerror = () => { URL.revokeObjectURL(url); reject(new Error('bad image')); };
+        img.src = url;
+      });
+    }
+
+    async function handleScheduleFile(e) {
+      const file = e.target.files[0];
+      e.target.value = '';
+      if (!file) return;
+      closeSettings();
+      const isPdf = file.type === 'application/pdf' || /\.pdf$/i.test(file.name);
+      if (file.size > 25 * 1024 * 1024) { showStatus('That file is too large (max 25 MB)', 'error'); return; }
+
+      let base64, mediaType;
+      try {
+        if (isPdf) { base64 = await fileToBase64(file); mediaType = 'application/pdf'; }
+        else { const r = await downscaleImage(file); base64 = r.base64; mediaType = r.mediaType; }
+      } catch (err) { showStatus('Could not read that file', 'error'); return; }
+
+      document.getElementById('schedule-loading-overlay').classList.add('active');
+      try {
+        const res = await fetch('/api/events/parse-schedule', {
+          method: 'POST', headers: getAuthHeaders(),
+          body: JSON.stringify({ image: base64, mediaType, currentESTDate: getESTDateString() })
+        });
+        const data = await res.json().catch(() => ({}));
+        _closeModal('schedule-loading-overlay');
+        if (!res.ok) { showStatus(data.error || 'Could not read that schedule', 'error'); return; }
+        if (!data.events || !data.events.length) { showStatus("Couldn't find any classes in that file", 'error'); return; }
+        renderScheduleReview(data);
+      } catch (err) {
+        _closeModal('schedule-loading-overlay');
+        showStatus('Something went wrong reading that file', 'error');
+      }
+    }
+
+    const SCHED_DAY_ABBR = { monday:'Mon', tuesday:'Tue', wednesday:'Wed', thursday:'Thu', friday:'Fri', saturday:'Sat', sunday:'Sun' };
+    const SCHED_DAY_IDX = { sunday:0, monday:1, tuesday:2, wednesday:3, thursday:4, friday:5, saturday:6 };
+
+    function renderScheduleReview(data) {
+      scheduleParsed = data;
+      document.getElementById('schedule-err').style.display = 'none';
+      const start = new Date();
+      const end = new Date(); end.setMonth(end.getMonth() + 4);
+      document.getElementById('term-start-input').value = getLocalDateString(start);
+      document.getElementById('term-end-input').value = getLocalDateString(end);
+
+      const n = data.events.length;
+      const noun = data.scheduleType === 'class' ? (n === 1 ? 'class' : 'classes') : (n === 1 ? 'entry' : 'entries');
+      document.getElementById('schedule-sub').textContent =
+        `We found ${n} ${noun}. Set your term dates, uncheck anything you don't want, then add them all.`;
+
+      document.getElementById('schedule-list').innerHTML = data.events.map((ev, i) => {
+        const color = getCategoryColor(ev.category || 'class');
+        const timeStr = ev.startTime ? formatEventTime(ev.startTime, ev.endTime) : 'All day';
+        const days = (ev.daysOfWeek && ev.daysOfWeek.length)
+          ? ev.daysOfWeek.map(d => `<span class="sched-day-pill">${SCHED_DAY_ABBR[d] || d}</span>`).join('')
+          : `<span class="sched-day-pill none">No weekday — one-time</span>`;
+        const loc = ev.location ? ` · 📍 ${escHtml(ev.location)}` : '';
+        return `<label class="sched-item" id="sched-item-${i}">
+          <input type="checkbox" class="sched-check" id="sched-cb-${i}" checked onchange="document.getElementById('sched-item-${i}').classList.toggle('off', !this.checked)">
+          <div class="sched-item-body">
+            <div class="sched-item-title"><span class="sched-item-swatch" style="background:${color};"></span>${escHtml(ev.title)}</div>
+            <div class="sched-item-meta">${timeStr}${loc}</div>
+            <div class="sched-item-days">${days}</div>
+          </div>
+        </label>`;
+      }).join('');
+
+      document.getElementById('schedule-overlay').classList.add('active');
+    }
+
+    function closeScheduleModal() { _closeModal('schedule-overlay'); scheduleParsed = null; }
+
+    // First date on or after startStr that falls on the given weekday (0=Sun)
+    function firstDateOnOrAfter(weekdayIdx, startStr) {
+      const d = new Date(startStr + 'T00:00:00');
+      let guard = 0;
+      while (d.getDay() !== weekdayIdx && guard < 7) { d.setDate(d.getDate() + 1); guard++; }
+      return getLocalDateString(d);
+    }
+
+    async function confirmScheduleImport() {
+      if (!scheduleParsed) return;
+      const termStart = document.getElementById('term-start-input').value;
+      const termEnd = document.getElementById('term-end-input').value;
+      const err = document.getElementById('schedule-err');
+      const fail = msg => { err.textContent = msg; err.style.display = ''; };
+
+      if (!termStart || !termEnd) { fail('Please set both term start and end dates.'); return; }
+      if (termEnd < termStart) { fail('The term end date must be after the start date.'); return; }
+
+      const picked = scheduleParsed.events.filter((ev, i) => document.getElementById('sched-cb-' + i)?.checked);
+      if (!picked.length) { fail('Select at least one class to add.'); return; }
+
+      const btn = document.getElementById('schedule-confirm-btn');
+      btn.disabled = true; btn.textContent = 'Adding…';
+
+      const toSave = [];
+      for (const ev of picked) {
+        const desc = ev.location ? ('📍 ' + ev.location) : '';
+        const base = {
+          title: ev.title,
+          time: ev.startTime || null,
+          endTime: ev.endTime || null,
+          description: desc,
+          isAllDay: !ev.startTime,
+          category: ev.category || 'class'
+        };
+        if (ev.daysOfWeek && ev.daysOfWeek.length) {
+          for (const day of ev.daysOfWeek) {
+            const idx = SCHED_DAY_IDX[day];
+            if (idx === undefined) continue;
+            const anchor = firstDateOnOrAfter(idx, termStart);
+            if (anchor > termEnd) continue; // this weekday never occurs in the term
+            toSave.push({ ...base, id: generateId(), date: anchor, endDate: null,
+              recurrence: 'weekly', recurrenceEnd: termEnd, isRecurring: true, recurrenceExceptions: [] });
+          }
+        } else {
+          // No weekday detected — drop it as a single all-term-start event
+          toSave.push({ ...base, id: generateId(), date: termStart, endDate: null,
+            recurrence: 'none', recurrenceEnd: null, isRecurring: false, recurrenceExceptions: [] });
+        }
+      }
+
+      if (!toSave.length) { btn.disabled = false; btn.textContent = 'Add to Calendar'; fail('None of these classes fall within your term dates.'); return; }
+
+      for (const ev of toSave) { allEvents.push(ev); await apiSaveEvent(ev); }
+      saveEvents();
+
+      btn.disabled = false; btn.textContent = 'Add to Calendar';
+      closeScheduleModal();
+      renderAll();
+      scheduleNotifications();
+      showSyncIndicator();
+      const classCount = picked.length;
+      showStatus(`✓ Added ${classCount} class${classCount !== 1 ? 'es' : ''} to your calendar`, 'success');
+    }
+
     // ── Password reset (email OTP flow) ──
     function showForgotPassword() {
       document.querySelector('#auth-overlay .auth-box').style.display = 'none';
@@ -4280,7 +4513,7 @@
     });
 
     // ── PWA Service Worker + auto-update ──
-    const APP_VERSION = 'v32';
+    const APP_VERSION = 'v33';
     (function () { const l = document.getElementById('app-version-label'); if (l) l.textContent = APP_VERSION; })();
     // Nuclear "get me the latest build": drop every service worker + cache, reload
     // fresh from the network. Fixes an app stuck on an old cached version.
